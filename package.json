@@ -1,0 +1,51 @@
+{
+  "name": "agent-mcp-sync",
+  "version": "1.2.1",
+  "description": "Sync one MCP server list into Claude Code, opencode and Codex configs",
+  "keywords": [
+    "mcp",
+    "claude-code",
+    "opencode"
+  ],
+  "license": "MIT",
+  "author": "bino <claude@bino.blog>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/binochoi/agent-mcp-sync.git"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.mjs",
+    "./schema.json": "./schema.json"
+  },
+  "types": "./dist/index.d.mts",
+  "bin": {
+    "agent-mcp-sync": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "schema.json"
+  ],
+  "engines": {
+    "node": ">=18.3"
+  },
+  "scripts": {
+    "prepare": "[ -f dist/cli.mjs ] || obuild --stub",
+    "prepack": "obuild",
+    "postpack": "obuild --stub",
+    "build": "obuild",
+    "stub": "obuild --stub"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "obuild": "^0.4.40",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "smol-toml": "^1.9.1"
+  },
+  "homepage": "https://github.com/binochoi/agent-mcp-sync#readme",
+  "bugs": {
+    "url": "https://github.com/binochoi/agent-mcp-sync/issues"
+  }
+}
