@@ -11,7 +11,7 @@ const { values } = parseArgs({
 });
 
 if (!existsSync(values.config)) {
-  console.error(`${values.config} 파일이 없음. --config=<경로> 로 설정 파일을 지정할 것`);
+  console.error(`${values.config} not found. Pass a config file with --config=<path>`);
   process.exit(1);
 }
 

@@ -27,7 +27,7 @@ function fillEnv(value: string) {
   const result = value.replace(/\$\{(\w+)\}/g, (_, name: string) => {
     const found = process.env[name];
     if (!found) {
-      console.warn(`${name} 환경변수가 없어서 헤더를 뺌 (secrets.local.zsh에 추가하고 다시 실행할 것)`);
+      console.warn(`${name} is not set, so the header was skipped. Set it and run again`);
       missing = true;
     }
     return found ?? "";
@@ -45,7 +45,7 @@ function fillHeaders(headers?: Record<string, string>) {
   return Object.keys(filled).length ? filled : undefined;
 }
 
-// ${HOME} 같은 값을 켜는 순간 셸이 펼치게 sh로 감싼다
+// Wrap in sh so the shell expands values like ${HOME} at start
 function wrapCommand(command: string[]) {
   const line = command.map((part) => `"${part.replace(/["\\`]/g, "\\$&")}"`).join(" ");
   return ["sh", "-c", `exec ${line}`];
@@ -79,9 +79,9 @@ function toCodex(server: Server) {
 
 function writeTarget(servers: Servers, target: Target) {
   const found = existsSync(target.path);
-  // 글로벌 설정 파일이 없으면 그 도구가 안 깔린 것으로 본다
+  // No global config file means the tool is not installed
   if (!found && !target.create) {
-    console.log(`${target.path} 가 없어서 건너뜀`);
+    console.log(`${target.path} not found, skipped`);
     return;
   }
   const read = target.toml ? parse : JSON.parse;
@@ -93,7 +93,7 @@ function writeTarget(servers: Servers, target: Target) {
   mkdirSync(dirname(target.path), { recursive: true });
   const text = target.toml ? stringify(config) : JSON.stringify(config, null, 2);
   writeFileSync(target.path, text + "\n");
-  console.log(`${target.path} 에 ${Object.keys(servers).join(", ")} 반영함`);
+  console.log(`Wrote ${Object.keys(servers).join(", ")} to ${target.path}`);
 }
 
 export function readServers(path: string): Servers {
@@ -104,7 +104,7 @@ export function readServers(path: string): Servers {
 export function syncMcp(servers: Servers, options: SyncOptions = {}) {
   const home = homedir();
   const root = options.project && resolve(options.project);
-  // 프로젝트를 지정하면 그 프로젝트에만 쓰고 전역 설정은 건드리지 않는다
+  // With a project, write only to it and leave global configs alone
   const targets: Target[] = root
     ? [
         { path: join(root, ".mcp.json"), key: "mcpServers", convert: toClaude, create: true },
