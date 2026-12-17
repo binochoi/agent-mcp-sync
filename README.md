@@ -1,77 +1,137 @@
 # agent-mcp-sync
 
-Sync one `mcp.json` file into the MCP server settings of Claude Code, opencode and Codex.
+Write your MCP servers once. Use them in Claude Code, Codex and opencode.
+
+- **One file, every harness.** Each AI coding harness keeps MCP servers in its own file and format. Describe your servers once in `mcp.json`, and `agent-mcp-sync` writes them into all three.
+- **Per-repository MCP.** Point it at a repository and the servers are written to that repository's own config files, not your global ones. Everyone who clones the repo gets the same servers, in whichever harness they use.
+
+```
+                 ┌─> .mcp.json            (Claude Code)
+mcp.json ─sync──┼─> .codex/config.toml   (Codex)
+                 └─> opencode.json        (opencode)
+```
 
 ## Install
 
 ```sh
-npm install agent-mcp-sync
+npm install -D agent-mcp-sync
 ```
 
-## Usage
+## Quick start
 
-### Write a config file
+1. Create `mcp.json` at the root of your repository:
 
-Create `mcp.json`:
+   ```json
+   {
+     "$schema": "node_modules/agent-mcp-sync/schema.json",
+     "docs": {
+       "type": "remote",
+       "url": "https://mcp.example.com/mcp",
+       "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+     },
+     "files": {
+       "type": "stdio",
+       "command": ["npx", "-y", "some-mcp-server", "${HOME}/work"]
+     }
+   }
+   ```
+
+2. Write it into the repository's harness configs:
+
+   ```sh
+   npx agent-mcp-sync --project .
+   ```
+
+3. Open the repository in Claude Code, Codex or opencode. The servers are there.
+
+## Per-repository MCP
+
+With `--project <dir>`, only these files are written. Your global configs are not touched.
+
+| Harness | File |
+|---------|------|
+| Claude Code | `<dir>/.mcp.json` |
+| Codex | `<dir>/.codex/config.toml` |
+| opencode | `<dir>/opencode.json` |
+
+Missing files are created. Existing files keep their other settings; only the servers named in `mcp.json` are added or replaced.
+
+Codex reads `.codex/config.toml` only in projects you have marked as trusted.
+
+### Sync on install
+
+Add a `prepare` script so the configs are refreshed every time someone runs `npm install` (or `pnpm install`):
 
 ```json
 {
-  "$schema": "node_modules/agent-mcp-sync/schema.json",
-  "my-remote-server": {
-    "type": "remote",
-    "url": "https://mcp.example.com/sse",
-    "headers": {
-      "Authorization": "Bearer ${API_TOKEN}"
-    }
-  },
-  "my-local-server": {
-    "type": "stdio",
-    "command": ["npx", "-y", "some-mcp-server"]
+  "scripts": {
+    "prepare": "agent-mcp-sync --project ."
   }
 }
 ```
 
-### Server types
+In a monorepo, each package can keep its own `mcp.json` and write into the repository root:
+
+```json
+{
+  "scripts": {
+    "prepare": "agent-mcp-sync -c mcp.json -p ../.."
+  }
+}
+```
+
+Servers from every package are merged into the same root files.
+
+## Global MCP
+
+Without `--project`, servers go into your user-level configs:
+
+| Harness | File |
+|---------|------|
+| Claude Code | `~/.claude.json` |
+| Codex | `~/.codex/config.toml` |
+| opencode | `~/.config/opencode/opencode.json` |
+
+A harness whose file does not exist is skipped, since it is probably not installed.
+
+## Server types
 
 | Type | Required | Description |
 |------|----------|-------------|
-| `remote` | `url` | Remote server over HTTP. `headers` can use environment variables as `${ENV_NAME}` |
-| `stdio` | `command` | Local server over standard input and output |
+| `remote` | `url` | Server over HTTP. Optional `headers`. |
+| `streamable-http` | `url` | Same as `remote`. |
+| `stdio` | `command` | Local process. `command` is an array: the program and its arguments. |
 
-### CLI
+Each server is converted to the format each harness expects (`http` / `stdio` for Claude Code, `remote` / `local` for opencode, `url` / `command` for Codex).
 
-```sh
-# Default (uses mcp.json in the current directory)
-agent-mcp-sync
+### Environment variables
 
-# Use another config file
-agent-mcp-sync --config=path/to/mcp.json
+- **Headers:** `${NAME}` is filled in from the environment at sync time. If the variable is not set, that header is left out and a warning is printed. Set it and run again.
+- **Commands:** `stdio` commands are wrapped in `sh -c`, so `${HOME}` and other variables are expanded when the harness starts the server, not at sync time. No secrets are written into the command.
 
-# Write project settings instead of global ones
-agent-mcp-sync --project=./my-project
+## CLI
+
+```
+agent-mcp-sync [--config <file>] [--project <dir>]
 ```
 
-### API
+| Option | Short | Default | Description |
+|--------|-------|---------|-------------|
+| `--config` | `-c` | `mcp.json` | Server list to read |
+| `--project` | `-p` | | Write to this repository instead of the global configs |
+
+## API
 
 ```ts
 import { readServers, syncMcp } from "agent-mcp-sync";
 
-const servers = readServers("mcp.json");
-syncMcp(servers, { project: "./my-project" });
+syncMcp(readServers("mcp.json"), { project: "." });
 ```
 
-## Targets
+## Notes
 
-| Target | Path | Note |
-|--------|------|------|
-| Claude Code (global) | `~/.claude.json` | Skipped if the file does not exist |
-| opencode (global) | `~/.config/opencode/opencode.json` | Skipped if the file does not exist |
-| Codex (global) | `~/.codex/config.toml` | `[mcp_servers.<name>]`. Skipped if the file does not exist |
-| Claude Code (project) | `<project>/.mcp.json` | Created with `--project` |
-| opencode (project) | `<project>/opencode.json` | Created with `--project` |
-| Codex (project) | `<project>/.codex/config.toml` | Created with `--project`. Codex reads it only for trusted projects |
-
-Codex settings are TOML, so comments in `config.toml` are lost when the file is rewritten.
+- Codex config is TOML. Comments in `config.toml` are lost when it is rewritten.
+- Header values are written into the target files as plain text. Do not commit project config files that contain secrets.
 
 ## Release
 
