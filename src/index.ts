@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parse, stringify } from "smol-toml";
@@ -77,22 +77,53 @@ function toCodex(server: Server) {
   return { command, args };
 }
 
+function wait(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// Several agents may sync into the same file at once, so let only one write at a time
+function withLock(path: string, work: () => void) {
+  const lock = `${path}.lock`;
+  mkdirSync(dirname(path), { recursive: true });
+  for (let tries = 0; ; tries++) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch {
+      // A lock older than about 10 seconds is left over from a dead run
+      if (tries > 200) rmSync(lock, { recursive: true, force: true });
+      wait(50);
+    }
+  }
+  try {
+    work();
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
+
 function writeTarget(servers: Servers, target: Target) {
-  const found = existsSync(target.path);
   // No global config file means the tool is not installed
-  if (!found && !target.create) {
+  if (!existsSync(target.path) && !target.create) {
     console.log(`${target.path} not found, skipped`);
     return;
   }
+  withLock(target.path, () => updateTarget(servers, target));
+}
+
+function updateTarget(servers: Servers, target: Target) {
+  const found = existsSync(target.path);
   const read = target.toml ? parse : JSON.parse;
   const config: Record<string, any> = found ? read(readFileSync(target.path, "utf8")) : {};
   config[target.key] = { ...config[target.key] };
   for (const [name, server] of Object.entries(servers)) {
     config[target.key][name] = target.convert(server);
   }
-  mkdirSync(dirname(target.path), { recursive: true });
   const text = target.toml ? stringify(config) : JSON.stringify(config, null, 2);
-  writeFileSync(target.path, text + "\n");
+  // Write to a temp file and swap it in, so a half-written file is never left
+  const temp = `${target.path}.${process.pid}.tmp`;
+  writeFileSync(temp, text + "\n");
+  renameSync(temp, target.path);
   console.log(`Wrote ${Object.keys(servers).join(", ")} to ${target.path}`);
 }
 
