@@ -104,6 +104,10 @@ A harness whose file does not exist is skipped, since it is probably not install
 
 Each server is converted to the format each harness expects (`http` / `stdio` for Claude Code, `remote` / `local` for opencode, `url` / `command` for Codex).
 
+### Shared local servers
+
+Synced stdio servers are recorded in `~/.cache/agent-mcp-sync/mcp.json` so a local `mcp-hub` can run one shared process per server name and major/minor version and expose it over HTTP. If `~/.mcp-hub.json` is present, matching stdio servers are written as HTTP URLs instead. Set `"share": false` on a server to keep it stdio.
+
 ### Environment variables
 
 - **Headers:** `${NAME}` is filled in from the environment at sync time. If the variable is not set, that header is left out and a warning is printed. Set it and run again.

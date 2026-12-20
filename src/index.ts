@@ -1,14 +1,36 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parse, stringify } from "smol-toml";
 
-export type Server =
+export type Client = "claude" | "opencode" | "codex";
+
+export type ServerDef =
   | { type: "remote"; url: string; headers?: Record<string, string> }
   | { type: "streamable-http"; url: string; headers?: Record<string, string> }
   | { type: "stdio"; command: string[] };
 
+// Some harnesses need different arguments; targets holds per-harness overrides.
+// share: share a stdio server through one mcp-hub process (default true)
+export type Server = ServerDef & { share?: boolean; targets?: Partial<Record<Client, Partial<ServerDef>>> };
+
 export type Servers = Record<string, Server>;
+
+// Addresses and token written by mcp-hub
+export type HubServer = {
+  name?: string;
+  hash?: string;
+  url: string;
+  headers?: Record<string, string>;
+};
+
+export type HubInfo = {
+  port: number;
+  token: string;
+  pid?: number;
+  servers: Record<string, HubServer>;
+};
 
 export type SyncOptions = {
   project?: string;
@@ -17,10 +39,139 @@ export type SyncOptions = {
 type Target = {
   path: string;
   key: string;
-  convert: (server: Server) => unknown;
+  client: Client;
+  convert: (server: ServerDef) => unknown;
   create: boolean;
   toml?: boolean;
 };
+
+// Apply a harness-specific override on top of the base server.
+function forClient(server: Server, client: Client): ServerDef {
+  const { targets, share: _share, ...base } = server;
+  return { ...base, ...targets?.[client] } as ServerDef;
+}
+
+function isAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+// Read the address list if mcp-hub is running.
+export function readPorts(path = join(homedir(), ".mcp-hub.json")): HubInfo | undefined {
+  try {
+    if (!existsSync(path)) return undefined;
+    const data = JSON.parse(readFileSync(path, "utf8"));
+    if (!data?.servers) return undefined;
+    if (typeof data.pid === "number" && !isAlive(data.pid)) return undefined;
+    return data as HubInfo;
+  } catch {
+    return undefined;
+  }
+}
+
+// Base definition without targets/share. Same launch command means same shared server.
+function baseServer(server: Server): ServerDef {
+  const { targets, share: _share, ...base } = server;
+  return base as ServerDef;
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    const result: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      result[key] = canonical((value as Record<string, unknown>)[key]);
+    }
+    return result;
+  }
+  return value;
+}
+
+// Ignore only the patch part of a version in command arguments (1.2.3 -> 1.2).
+// Different major/minor versions, or anything else in the definition, stay separate.
+function dropPatch(part: string) {
+  return part.replace(/(^|==|~=|>=|<=|[@=~^<>!, ])(v?)(\d+)\.(\d+)\.(\d+)(?=$|[-+]|[^.\d])/g, (_, pre, v, major, minor) => `${pre}${v}${major}.${minor}`);
+}
+
+function hashBase(server: Server): ServerDef {
+  const base = baseServer(server);
+  if (base.type === "stdio") return { ...base, command: base.command.map(dropPatch) };
+  return base;
+}
+
+function serverHash(server: Server) {
+  return createHash("sha256").update(JSON.stringify(canonical(hashBase(server)))).digest("hex").slice(0, 12);
+}
+
+function serverId(name: string, server: Server) {
+  return `${name}@${serverHash(server)}`;
+}
+
+// Collect synced stdio definitions in the cache file read by mcp-hub.
+function updateCache(servers: Servers) {
+  const path = join(homedir(), ".cache", "agent-mcp-sync", "mcp.json");
+  const entries: Record<string, unknown> = {};
+  const sharedIds: string[] = [];
+  for (const [name, server] of Object.entries(servers)) {
+    if (server.type !== "stdio") continue;
+    const id = serverId(name, server);
+    entries[id] = { name, ...baseServer(server), ...(server.share === false ? { share: false } : {}) };
+    if (server.share !== false) sharedIds.push(id);
+  }
+  if (!Object.keys(entries).length) return sharedIds;
+  withLock(path, () => {
+    let data: { version?: number; servers?: Record<string, unknown> } = { version: 1, servers: {} };
+    if (existsSync(path)) {
+      try {
+        data = JSON.parse(readFileSync(path, "utf8"));
+      } catch {
+        data = { version: 1, servers: {} };
+      }
+    }
+    if (!data || typeof data !== "object" || !data.servers || typeof data.servers !== "object" || Array.isArray(data.servers)) {
+      data = { version: 1, servers: {} };
+    }
+    data.version = 1;
+    Object.assign(data.servers as Record<string, unknown>, entries);
+    const temp = `${path}.${process.pid}.tmp`;
+    writeFileSync(temp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+    renameSync(temp, path);
+    chmodSync(path, 0o600);
+  });
+  return sharedIds;
+}
+
+function waitForHub(ids: string[], path: string) {
+  if (!ids.length || !existsSync(path)) return;
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    const hub = readPorts(path);
+    if (!hub) return;
+    if (ids.every((id) => hub.servers[id])) return;
+    wait(100);
+  }
+}
+
+// Turn shared stdio servers into mcp-hub HTTP URLs.
+function resolveShared(servers: Servers, hub?: HubInfo): Servers {
+  const result: Servers = {};
+  for (const [name, server] of Object.entries(servers)) {
+    let shared: HubServer | undefined;
+    if (server.type === "stdio" && server.share !== false && hub?.servers) {
+      const hash = serverHash(server);
+      shared = hub.servers[`${name}@${hash}`] ?? hub.servers[name];
+      if (shared?.hash && shared.hash !== hash) shared = undefined;
+    }
+    result[name] = shared
+      ? { type: "streamable-http", url: shared.url, headers: shared.headers }
+      : server;
+  }
+  return result;
+}
 
 function fillEnv(value: string) {
   let missing = false;
@@ -117,7 +268,7 @@ function updateTarget(servers: Servers, target: Target) {
   const config: Record<string, any> = found ? read(readFileSync(target.path, "utf8")) : {};
   config[target.key] = { ...config[target.key] };
   for (const [name, server] of Object.entries(servers)) {
-    config[target.key][name] = target.convert(server);
+    config[target.key][name] = target.convert(forClient(server, target.client));
   }
   const text = target.toml ? stringify(config) : JSON.stringify(config, null, 2);
   // Write to a temp file and swap it in, so a half-written file is never left
@@ -138,14 +289,18 @@ export function syncMcp(servers: Servers, options: SyncOptions = {}) {
   // With a project, write only to it and leave global configs alone
   const targets: Target[] = root
     ? [
-        { path: join(root, ".mcp.json"), key: "mcpServers", convert: toClaude, create: true },
-        { path: join(root, "opencode.json"), key: "mcp", convert: toOpencode, create: true },
-        { path: join(root, ".codex", "config.toml"), key: "mcp_servers", convert: toCodex, create: true, toml: true },
+        { path: join(root, ".mcp.json"), key: "mcpServers", client: "claude", convert: toClaude, create: true },
+        { path: join(root, "opencode.json"), key: "mcp", client: "opencode", convert: toOpencode, create: true },
+        { path: join(root, ".codex", "config.toml"), key: "mcp_servers", client: "codex", convert: toCodex, create: true, toml: true },
       ]
     : [
-        { path: join(home, ".claude.json"), key: "mcpServers", convert: toClaude, create: false },
-        { path: join(home, ".config", "opencode", "opencode.json"), key: "mcp", convert: toOpencode, create: false },
-        { path: join(home, ".codex", "config.toml"), key: "mcp_servers", convert: toCodex, create: false, toml: true },
+        { path: join(home, ".claude.json"), key: "mcpServers", client: "claude", convert: toClaude, create: false },
+        { path: join(home, ".config", "opencode", "opencode.json"), key: "mcp", client: "opencode", convert: toOpencode, create: false },
+        { path: join(home, ".codex", "config.toml"), key: "mcp_servers", client: "codex", convert: toCodex, create: false, toml: true },
       ];
-  for (const target of targets) writeTarget(servers, target);
+  const sharedIds = updateCache(servers);
+  const hubPath = join(home, ".mcp-hub.json");
+  waitForHub(sharedIds, hubPath);
+  const resolved = resolveShared(servers, readPorts(hubPath));
+  for (const target of targets) writeTarget(resolved, target);
 }

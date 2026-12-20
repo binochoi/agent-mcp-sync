@@ -6,53 +6,81 @@
   "properties": {
     "$schema": { "type": "string" }
   },
-  "additionalProperties": {
-    "oneOf": [
-      {
-        "type": "object",
-        "description": "Remote MCP server over HTTP",
-        "properties": {
-          "type": { "const": "remote" },
-          "url": { "type": "string", "description": "Server URL" },
-          "headers": {
-            "type": "object",
-            "description": "Request headers. ${ENV_NAME} is replaced with the environment variable",
-            "additionalProperties": { "type": "string" }
-          }
-        },
-        "required": ["type", "url"],
-        "additionalProperties": false
+  "additionalProperties": { "$ref": "#/$defs/server" },
+  "$defs": {
+    "headers": {
+      "type": "object",
+      "description": "Request headers. ${ENV_NAME} is replaced with the environment variable",
+      "additionalProperties": { "type": "string" }
+    },
+    "command": {
+      "type": "array",
+      "description": "Command and arguments, e.g. [\"npx\", \"-y\", \"some-mcp\"]",
+      "items": { "type": "string" },
+      "minItems": 1
+    },
+    "patch": {
+      "type": "object",
+      "description": "Values that replace the base values for this tool only",
+      "properties": {
+        "type": { "enum": ["remote", "streamable-http", "stdio"] },
+        "url": { "type": "string", "description": "Server URL" },
+        "headers": { "$ref": "#/$defs/headers" },
+        "command": { "$ref": "#/$defs/command" }
       },
-      {
-        "type": "object",
-        "description": "Streamable HTTP MCP server",
-        "properties": {
-          "type": { "const": "streamable-http" },
-          "url": { "type": "string", "description": "Server URL" },
-          "headers": {
-            "type": "object",
-            "description": "Request headers",
-            "additionalProperties": { "type": "string" }
-          }
-        },
-        "required": ["type", "url"],
-        "additionalProperties": false
+      "additionalProperties": false
+    },
+    "targets": {
+      "type": "object",
+      "description": "Per-tool overrides, e.g. {\"claude\": {\"command\": [...]}}",
+      "properties": {
+        "claude": { "$ref": "#/$defs/patch" },
+        "opencode": { "$ref": "#/$defs/patch" },
+        "codex": { "$ref": "#/$defs/patch" }
       },
-      {
-        "type": "object",
-        "description": "Local MCP server over stdio",
-        "properties": {
-          "type": { "const": "stdio" },
-          "command": {
-            "type": "array",
-            "description": "Command and arguments, e.g. [\"npx\", \"-y\", \"some-mcp\"]",
-            "items": { "type": "string" },
-            "minItems": 1
-          }
+      "additionalProperties": false
+    },
+    "server": {
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "Remote MCP server over HTTP",
+          "properties": {
+            "type": { "const": "remote" },
+            "url": { "type": "string", "description": "Server URL" },
+            "headers": { "$ref": "#/$defs/headers" },
+            "targets": { "$ref": "#/$defs/targets" },
+            "share": { "type": "boolean", "description": "Share this stdio server through mcp-hub (default true)" }
+          },
+          "required": ["type", "url"],
+          "additionalProperties": false
         },
-        "required": ["type", "command"],
-        "additionalProperties": false
-      }
-    ]
+        {
+          "type": "object",
+          "description": "Streamable HTTP MCP server",
+          "properties": {
+            "type": { "const": "streamable-http" },
+            "url": { "type": "string", "description": "Server URL" },
+            "headers": { "$ref": "#/$defs/headers" },
+            "targets": { "$ref": "#/$defs/targets" },
+            "share": { "type": "boolean", "description": "Share this stdio server through mcp-hub (default true)" }
+          },
+          "required": ["type", "url"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Local MCP server over stdio",
+          "properties": {
+            "type": { "const": "stdio" },
+            "command": { "$ref": "#/$defs/command" },
+            "targets": { "$ref": "#/$defs/targets" },
+            "share": { "type": "boolean", "description": "Share this stdio server through mcp-hub (default true)" }
+          },
+          "required": ["type", "command"],
+          "additionalProperties": false
+        }
+      ]
+    }
   }
 }
