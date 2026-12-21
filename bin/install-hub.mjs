@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { hubToken } from "./hub-token.mjs";
 
 function xml(value) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -37,14 +38,15 @@ export async function installHub(args) {
 </dict></plist>\n`);
   const portFile = join(homedir(), ".mcp-hub.json");
   let previous;
-  try { previous = JSON.parse(readFileSync(portFile, "utf8")).token; } catch {}
+  try { previous = JSON.parse(readFileSync(portFile, "utf8")).pid; } catch {}
+  hubToken();
   spawnSync("launchctl", ["bootout", `${domain}/${label}`], { stdio: "ignore" });
   const result = spawnSync("launchctl", ["bootstrap", domain, file], { stdio: "inherit" });
   if (result.status !== 0) throw new Error("Could not start the MCP hub service");
   for (let attempt = 0; attempt < 50; attempt++) {
     try {
       const info = JSON.parse(readFileSync(portFile, "utf8"));
-      if (info.token && info.token !== previous) return;
+      if (info.pid && info.pid !== previous && info.token) return;
     } catch {}
     await setTimeout(200);
   }

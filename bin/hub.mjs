@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Share local stdio MCP processes over HTTP.
 import { createServer } from "node:http";
-import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, watchFile, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { serverHash } from "../dist/index.mjs";
 import { installHub } from "./install-hub.mjs";
+import { hubToken } from "./hub-token.mjs";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -34,7 +34,7 @@ const cacheFile =
   join(homedir(), ".cache", "agent-mcp-sync", "mcp.json");
 const portFile = join(homedir(), ".mcp-hub.json");
 const port = Number(process.env.MCP_HUB_PORT || 4310);
-const token = randomBytes(24).toString("hex");
+const token = hubToken();
 
 const children = new Map(); // id -> { name, hash, def, client, transport, ready, settle }
 let wanted = new Map(); // 지금 캐시에 있는 공유 서버 id -> { name, hash, def }
