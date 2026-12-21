@@ -103,7 +103,7 @@ function hashBase(server: Server): ServerDef {
   return base;
 }
 
-function serverHash(server: Server) {
+export function serverHash(server: Server) {
   return createHash("sha256").update(JSON.stringify(canonical(hashBase(server)))).digest("hex").slice(0, 12);
 }
 

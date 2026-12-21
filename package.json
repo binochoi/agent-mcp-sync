@@ -1,6 +1,6 @@
 {
   "name": "agent-mcp-sync",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Sync one MCP server list into Claude Code, opencode and Codex configs",
   "keywords": [
     "mcp",
@@ -20,11 +20,13 @@
   },
   "types": "./dist/index.d.mts",
   "bin": {
-    "agent-mcp-sync": "./dist/cli.mjs"
+    "agent-mcp-sync": "./dist/cli.mjs",
+    "agent-mcp-hub": "./bin/hub.mjs"
   },
   "files": [
     "dist",
-    "schema.json"
+    "schema.json",
+    "bin"
   ],
   "engines": {
     "node": ">=18.3"
@@ -42,7 +44,8 @@
     "typescript": "^5.9.0"
   },
   "dependencies": {
-    "smol-toml": "^1.9.1"
+    "smol-toml": "^1.9.1",
+    "@modelcontextprotocol/sdk": "^1.32.2"
   },
   "homepage": "https://github.com/binochoi/agent-mcp-sync#readme",
   "bugs": {

@@ -106,7 +106,18 @@ Each server is converted to the format each harness expects (`http` / `stdio` fo
 
 ### Shared local servers
 
-Synced stdio servers are recorded in `~/.cache/agent-mcp-sync/mcp.json` so a local `mcp-hub` can run one shared process per server name and major/minor version and expose it over HTTP. If `~/.mcp-hub.json` is present, matching stdio servers are written as HTTP URLs instead. Set `"share": false` on a server to keep it stdio.
+The package includes `agent-mcp-hub`, which runs one shared stdio process per server name and major/minor version and exposes it over authenticated local HTTP. Global and per-repository syncs register their stdio definitions in `~/.cache/agent-mcp-sync/mcp.json`. Keep your original `mcp.json` files as the source of truth.
+
+On macOS, install the background service once and sync your configuration:
+
+```sh
+agent-mcp-hub install
+agent-mcp-sync
+```
+
+On other platforms, run `agent-mcp-hub` in a terminal or with a process supervisor, then run `agent-mcp-sync` in another terminal. The hub watches the shared cache and publishes its addresses in `~/.mcp-hub.json`. Matching stdio servers are written as HTTP URLs instead. Set `"share": false` on a server to keep it stdio.
+
+If you are migrating an existing macOS launchd service, pass its label to `agent-mcp-hub install --label <label>` to replace it. The default label is `com.agent-mcp-sync.hub`.
 
 ### Environment variables
 
