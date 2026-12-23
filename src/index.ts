@@ -157,17 +157,18 @@ function waitForHub(ids: string[], path: string) {
 }
 
 // Turn shared stdio servers into mcp-hub HTTP URLs.
-// Shared stdio servers are started through `agent-mcp-hub connect`, which tells the hub the folder it runs in
 function resolveShared(servers: Servers, hub?: HubInfo): Servers {
-  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const result: Servers = {};
   for (const [name, server] of Object.entries(servers)) {
-    result[name] = server;
-    if (server.type !== "stdio" || server.share === false || !hub?.servers) continue;
-    const hash = serverHash(server);
-    const shared = hub.servers[`${name}@${hash}`] ?? hub.servers[name];
-    if (!shared || (shared.hash && shared.hash !== hash)) continue;
-    result[name] = { type: "stdio", command: ["npx", "-y", "-p", `agent-mcp-sync@${version}`, "agent-mcp-hub", "connect", name, hash] };
+    let shared: HubServer | undefined;
+    if (server.type === "stdio" && server.share !== false && hub?.servers) {
+      const hash = serverHash(server);
+      shared = hub.servers[`${name}@${hash}`] ?? hub.servers[name];
+      if (shared?.hash && shared.hash !== hash) shared = undefined;
+    }
+    result[name] = shared
+      ? { type: "streamable-http", url: shared.url, headers: shared.headers }
+      : server;
   }
   return result;
 }

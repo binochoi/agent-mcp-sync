@@ -1,6 +1,6 @@
 {
   "name": "agent-mcp-sync",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Sync one MCP server list into Claude Code, opencode and Codex configs",
   "keywords": [
     "mcp",
