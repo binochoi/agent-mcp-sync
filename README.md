@@ -115,7 +115,7 @@ agent-mcp-hub install
 agent-mcp-sync
 ```
 
-On other platforms, run `agent-mcp-hub` in a terminal or with a process supervisor, then run `agent-mcp-sync` in another terminal. The hub watches the shared cache and publishes its addresses in `~/.mcp-hub.json`. Matching stdio servers are written as HTTP URLs instead. Set `"share": false` on a server to keep it stdio.
+On other platforms, run `agent-mcp-hub` in a terminal or with a process supervisor, then run `agent-mcp-sync` in another terminal. The hub watches the shared cache and publishes its addresses in `~/.mcp-hub.json`. Matching stdio servers are written as `agent-mcp-hub connect` commands instead. The command tells the hub which folder it was started in, and the hub runs one process per folder, started there on the first request, so relative paths such as `./.env` work. No address or token is written to the config.
 
 If you are migrating an existing macOS launchd service, pass its label to `agent-mcp-hub install --label <label>` to replace it. The default label is `com.agent-mcp-sync.hub`.
 
