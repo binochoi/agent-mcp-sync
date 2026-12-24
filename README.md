@@ -115,7 +115,16 @@ agent-mcp-hub install
 agent-mcp-sync
 ```
 
-On other platforms, run `agent-mcp-hub` in a terminal or with a process supervisor, then run `agent-mcp-sync` in another terminal. The hub watches the shared cache and publishes its addresses in `~/.mcp-hub.json`. Matching stdio servers are written as HTTP URLs instead. Set `"share": false` on a server to keep it stdio.
+On other platforms, run `agent-mcp-hub` in a terminal or with a process supervisor, then run `agent-mcp-sync` in another terminal. The hub watches the shared cache and publishes its addresses in `~/.mcp-hub.json`. Matching stdio servers are written as HTTP URLs instead. Set `"shared": false` on a server to keep it stdio.
+
+A shared server is stopped after 5 minutes without a call and started again on the next one. The hub keeps its tool list, so opening a session does not start it. Set `"idleTime"` (minutes) to change the time, or `"idleTime": false` for a server that holds state you do not want to lose, such as open browser pages.
+
+```json
+{
+  "browser": { "type": "stdio", "command": ["npx", "-y", "some-browser-mcp"], "idleTime": 30 },
+  "recorder": { "type": "stdio", "command": ["npx", "-y", "some-recorder-mcp"], "idleTime": false }
+}
+```
 
 If you are migrating an existing macOS launchd service, pass its label to `agent-mcp-hub install --label <label>` to replace it. The default label is `com.agent-mcp-sync.hub`.
 

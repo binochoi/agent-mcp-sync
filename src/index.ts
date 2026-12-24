@@ -12,8 +12,9 @@ export type ServerDef =
   | { type: "stdio"; command: string[] };
 
 // Some harnesses need different arguments; targets holds per-harness overrides.
-// share: share a stdio server through one mcp-hub process (default true)
-export type Server = ServerDef & { share?: boolean; targets?: Partial<Record<Client, Partial<ServerDef>>> };
+// shared: run a stdio server once in mcp-hub for everyone (default true). share is the old name
+// idleTime: minutes without a call before the hub stops a shared server (default 5, false keeps it running)
+export type Server = ServerDef & { shared?: boolean; share?: boolean; idleTime?: number | false; targets?: Partial<Record<Client, Partial<ServerDef>>> };
 
 export type Servers = Record<string, Server>;
 
@@ -47,7 +48,7 @@ type Target = {
 
 // Apply a harness-specific override on top of the base server.
 function forClient(server: Server, client: Client): ServerDef {
-  const { targets, share: _share, ...base } = server;
+  const { targets, shared: _shared, share: _share, idleTime: _idleTime, ...base } = server;
   return { ...base, ...targets?.[client] } as ServerDef;
 }
 
@@ -75,7 +76,7 @@ export function readPorts(path = join(homedir(), ".mcp-hub.json")): HubInfo | un
 
 // Base definition without targets/share. Same launch command means same shared server.
 function baseServer(server: Server): ServerDef {
-  const { targets, share: _share, ...base } = server;
+  const { targets, shared: _shared, share: _share, idleTime: _idleTime, ...base } = server;
   return base as ServerDef;
 }
 
@@ -107,6 +108,10 @@ export function serverHash(server: Server) {
   return createHash("sha256").update(JSON.stringify(canonical(hashBase(server)))).digest("hex").slice(0, 12);
 }
 
+function isShared(server: Server) {
+  return (server.shared ?? server.share) !== false;
+}
+
 function serverId(name: string, server: Server) {
   return `${name}@${serverHash(server)}`;
 }
@@ -119,8 +124,8 @@ function updateCache(servers: Servers) {
   for (const [name, server] of Object.entries(servers)) {
     if (server.type !== "stdio") continue;
     const id = serverId(name, server);
-    entries[id] = { name, ...baseServer(server), ...(server.share === false ? { share: false } : {}) };
-    if (server.share !== false) sharedIds.push(id);
+    entries[id] = { name, ...baseServer(server), ...(isShared(server) ? {} : { shared: false }), ...(server.idleTime === undefined ? {} : { idleTime: server.idleTime }) };
+    if (isShared(server)) sharedIds.push(id);
   }
   if (!Object.keys(entries).length) return sharedIds;
   withLock(path, () => {
@@ -161,7 +166,7 @@ function resolveShared(servers: Servers, hub?: HubInfo): Servers {
   const result: Servers = {};
   for (const [name, server] of Object.entries(servers)) {
     let shared: HubServer | undefined;
-    if (server.type === "stdio" && server.share !== false && hub?.servers) {
+    if (server.type === "stdio" && isShared(server) && hub?.servers) {
       const hash = serverHash(server);
       shared = hub.servers[`${name}@${hash}`] ?? hub.servers[name];
       if (shared?.hash && shared.hash !== hash) shared = undefined;

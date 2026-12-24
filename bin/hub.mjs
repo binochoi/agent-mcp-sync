@@ -36,8 +36,9 @@ const portFile = join(homedir(), ".mcp-hub.json");
 const port = Number(process.env.MCP_HUB_PORT || 4310);
 const token = hubToken();
 
-const children = new Map(); // id -> { name, hash, def, client, transport, ready, settle }
-let wanted = new Map(); // 지금 캐시에 있는 공유 서버 id -> { name, hash, def }
+const idleMinutes = 5; // 이 시간 동안 부름이 없으면 서버를 끈다
+const children = new Map(); // id -> { name, hash, def, idleTime, client, info, lists, busy, timer, starting }
+let wanted = new Map(); // 지금 캐시에 있는 공유 서버 id -> { name, hash, def, idleTime }
 let stopping = false;
 
 function fill(value) {
@@ -45,7 +46,7 @@ function fill(value) {
 }
 
 function baseDef(server) {
-  const { targets: _targets, share: _share, ...base } = server;
+  const { targets: _targets, shared: _shared, share: _share, idleTime: _idleTime, ...base } = server;
   return base;
 }
 
@@ -72,103 +73,147 @@ function loadCache() {
     if (!item) continue;
     const [name, server] = item;
     if (name === "$schema" || !server || typeof server !== "object") continue;
-    if (server.type !== "stdio" || server.share === false) continue;
+    if (server.type !== "stdio" || (server.shared ?? server.share) === false) continue;
     const hash = serverHash(server);
     const id = `${name}@${hash}`;
-    result.set(id, { name, hash, def: baseDef(server) });
+    result.set(id, { name, hash, def: baseDef(server), idleTime: server.idleTime ?? idleMinutes });
   }
   return result;
 }
 
-// 요청 하나마다 자식 client 에 그대로 넘기는 얇은 MCP 서버를 만든다
-function makeServer(name, client) {
-  const caps = client.getServerCapabilities() ?? {};
+// 요청 하나마다 자식에 그대로 넘기는 얇은 MCP 서버를 만든다
+function makeServer(entry) {
+  const { caps, instructions } = entry.info;
   const capabilities = {};
   if (caps.tools) capabilities.tools = {};
   if (caps.resources) capabilities.resources = {};
   if (caps.prompts) capabilities.prompts = {};
   const server = new Server(
-    { name: `mcp-hub:${name}`, version: "1.0.0" },
-    { capabilities, instructions: client.getInstructions() },
+    { name: `mcp-hub:${entry.name}`, version: "1.0.0" },
+    { capabilities, instructions },
   );
+  // 목록은 서버가 꺼져 있으면 기억해 둔 것을 준다. 목록만 묻는 것으로는 켜지 않는다
+  const list = (schema, method) =>
+    server.setRequestHandler(schema, async () => {
+      if (!entry.client && entry.lists.has(method)) return entry.lists.get(method);
+      const result = await use(entry, (client) => client[method]());
+      entry.lists.set(method, result);
+      return result;
+    });
+  const pass = (schema, method) =>
+    server.setRequestHandler(schema, (req) => use(entry, (client) => client[method](req.params)));
   if (caps.tools) {
-    server.setRequestHandler(ListToolsRequestSchema, () => client.listTools());
-    server.setRequestHandler(CallToolRequestSchema, (req) => client.callTool(req.params));
+    list(ListToolsRequestSchema, "listTools");
+    pass(CallToolRequestSchema, "callTool");
   }
   if (caps.resources) {
-    server.setRequestHandler(ListResourcesRequestSchema, () => client.listResources());
-    server.setRequestHandler(ListResourceTemplatesRequestSchema, () => client.listResourceTemplates());
-    server.setRequestHandler(ReadResourceRequestSchema, (req) => client.readResource(req.params));
+    list(ListResourcesRequestSchema, "listResources");
+    list(ListResourceTemplatesRequestSchema, "listResourceTemplates");
+    pass(ReadResourceRequestSchema, "readResource");
   }
   if (caps.prompts) {
-    server.setRequestHandler(ListPromptsRequestSchema, () => client.listPrompts());
-    server.setRequestHandler(GetPromptRequestSchema, (req) => client.getPrompt(req.params));
+    list(ListPromptsRequestSchema, "listPrompts");
+    pass(GetPromptRequestSchema, "getPrompt");
   }
   return server;
 }
 
-// stdio 서버 하나를 띄우고, 죽으면 조금 쉬었다 다시 띄운다
-async function startChild(id, info, attempt = 0) {
-  if (stopping) return;
-  let settle;
-  const entry = {
-    name: info.name,
-    hash: info.hash,
-    def: info.def,
-    client: undefined,
-    transport: undefined,
-    ready: new Promise((resolve) => (settle = resolve)),
-    settle: () => settle?.(),
-  };
-  children.set(id, entry);
-  const [command, ...args] = info.def.command.map(fill);
+// 필요하면 서버를 켜고 일을 시킨다. 일하는 동안에는 끄지 않는다
+async function use(entry, work) {
+  entry.busy++;
+  clearTimeout(entry.timer);
+  try {
+    await wake(entry);
+    if (!entry.client) throw new Error(`${entry.name} 준비 안 됨`);
+    return await work(entry.client);
+  } finally {
+    entry.busy--;
+    rest(entry);
+  }
+}
+
+// 일이 없으면 시간을 재기 시작한다
+function rest(entry) {
+  clearTimeout(entry.timer);
+  if (entry.busy || !entry.idleTime || !entry.client) return;
+  entry.timer = setTimeout(() => {
+    const client = entry.client;
+    entry.client = undefined;
+    client?.close().catch(() => {});
+    console.log(`mcp-hub: ${entry.id} 쉬어서 끔`);
+  }, entry.idleTime * 60000);
+}
+
+// 여러 요청이 한꺼번에 와도 한 번만 켠다
+function wake(entry) {
+  if (entry.client) return;
+  entry.starting ??= connect(entry).finally(() => (entry.starting = undefined));
+  return entry.starting;
+}
+
+// stdio 서버 하나를 띄운다
+async function connect(entry) {
+  const [command, ...args] = entry.def.command.map(fill);
   const transport = new StdioClientTransport({
     command,
     args,
     env: { ...process.env },
     stderr: "ignore",
   });
-  const client = new Client({ name: `mcp-hub:${id}`, version: "1.0.0" });
+  const client = new Client({ name: `mcp-hub:${entry.id}`, version: "1.0.0" });
+  const gone = () => stopping || children.get(entry.id) !== entry;
   try {
     await client.connect(transport);
+    const caps = client.getServerCapabilities() ?? {};
+    // 끈 뒤에도 목록을 줄 수 있게 미리 받아 둔다
+    for (const [cap, method] of [
+      ["tools", "listTools"],
+      ["resources", "listResources"],
+      ["resources", "listResourceTemplates"],
+      ["prompts", "listPrompts"],
+    ]) {
+      if (caps[cap]) await client[method]().then((result) => entry.lists.set(method, result), () => {});
+    }
+    entry.info = { caps, instructions: client.getInstructions() };
   } catch (error) {
-    console.error(`mcp-hub: ${id} 시작 실패 (${error.message})`);
-    transport.close().catch(() => {});
-    entry.settle();
-    if (stopping || children.get(id) !== entry || !wanted.has(id)) return;
-    const delay = Math.min(30000, 1000 * 2 ** Math.min(attempt, 5));
-    setTimeout(() => {
-      if (!stopping && wanted.has(id)) void startChild(id, wanted.get(id), attempt + 1);
-    }, delay);
+    console.error(`mcp-hub: ${entry.id} 시작 실패 (${error.message})`);
+    client.close().catch(() => {});
     return;
   }
-  if (stopping || children.get(id) !== entry || !wanted.has(id)) {
-    entry.settle();
+  if (gone()) {
     client.close().catch(() => {});
     return;
   }
   entry.client = client;
-  entry.transport = transport;
-  attempt = 0;
-  console.log(`mcp-hub: ${id} 시작`);
-  entry.settle();
-  transport.onclose = () => {
-    if (stopping || children.get(id) !== entry || !wanted.has(id)) return;
+  console.log(`mcp-hub: ${entry.id} 시작`);
+  client.onclose = () => {
+    // 우리가 끈 것이면 넘어간다
+    if (gone() || entry.client !== client) return;
     entry.client = undefined;
-    console.error(`mcp-hub: ${id} 종료됨, 다시 띄운다`);
-    setTimeout(() => {
-      if (!stopping && wanted.has(id)) void startChild(id, wanted.get(id), attempt + 1);
-    }, 1000);
+    clearTimeout(entry.timer);
+    console.error(`mcp-hub: ${entry.id} 종료됨`);
+    if (!entry.idleTime) setTimeout(() => !gone() && void wake(entry), 1000);
   };
+  rest(entry);
+}
+
+// 처음 한 번 띄워 정보를 받는다. 실패하면 조금 쉬었다 다시 해 본다
+async function startChild(id, info) {
+  const entry = { id, ...info, client: undefined, info: undefined, lists: new Map(), busy: 0 };
+  children.set(id, entry);
+  for (let attempt = 0; !stopping && children.get(id) === entry; attempt++) {
+    await wake(entry);
+    if (entry.info) return;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(30000, 1000 * 2 ** Math.min(attempt, 5))));
+  }
 }
 
 function stopChild(id) {
   const entry = children.get(id);
   if (!entry) return;
   children.delete(id);
-  entry.settle();
+  clearTimeout(entry.timer);
   entry.client?.close().catch(() => {});
-  entry.transport?.close().catch(() => {});
 }
 
 function readBody(req) {
@@ -206,8 +251,8 @@ const httpServer = createServer(async (req, res) => {
     res.end(`${name} 없음`);
     return;
   }
-  if (!child.client) await Promise.race([child.ready, new Promise((resolve) => setTimeout(resolve, 30000))]);
-  if (!child.client) {
+  if (!child.info) await Promise.race([wake(child), new Promise((resolve) => setTimeout(resolve, 30000))]);
+  if (!child.info) {
     res.writeHead(503, { "content-type": "text/plain" });
     res.end(`${name} 준비 안 됨`);
     return;
@@ -224,7 +269,7 @@ const httpServer = createServer(async (req, res) => {
         return;
       }
     }
-    const server = makeServer(name, child.client);
+    const server = makeServer(child);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     await server.connect(transport);
     // 응답이 끝나면 요청용 서버와 transport 만 정리한다 (자식은 그대로 둔다)
@@ -305,7 +350,13 @@ function reconcile(announce) {
     if (!desired.has(id)) stopChild(id);
   }
   for (const [id, info] of desired) {
-    if (!children.has(id)) void startChild(id, info);
+    const entry = children.get(id);
+    if (!entry) void startChild(id, info);
+    else if (entry.idleTime !== info.idleTime) {
+      entry.idleTime = info.idleTime;
+      if (!info.idleTime) void wake(entry);
+      rest(entry);
+    }
   }
   if (announce) writePortFile(portServers(desired));
 }
@@ -332,8 +383,8 @@ async function stop() {
   removePortFile();
   const closing = [];
   for (const child of children.values()) {
-    child.settle();
-    if (child.transport) closing.push(child.transport.close().catch(() => {}));
+    clearTimeout(child.timer);
+    if (child.client) closing.push(child.client.close().catch(() => {}));
   }
   children.clear();
   httpServer.close();
