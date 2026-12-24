@@ -92,13 +92,18 @@ function makeServer(entry) {
     { name: `mcp-hub:${entry.name}`, version: "1.0.0" },
     { capabilities, instructions },
   );
-  // 목록은 서버가 꺼져 있으면 기억해 둔 것을 준다. 목록만 묻는 것으로는 켜지 않는다
+  // 목록을 묻는 것은 부름으로 치지 않는다. 서버를 켜지도, 끄는 시간을 미루지도 않는다
   const list = (schema, method) =>
     server.setRequestHandler(schema, async () => {
-      if (!entry.client && entry.lists.has(method)) return entry.lists.get(method);
-      const result = await use(entry, (client) => client[method]());
-      entry.lists.set(method, result);
-      return result;
+      const keep = (result) => (entry.lists.set(method, result), result);
+      const old = entry.lists.get(method);
+      if (entry.client) {
+        return entry.client[method]().then(keep, (error) => {
+          if (old) return old;
+          throw error;
+        });
+      }
+      return old ?? use(entry, (client) => client[method]()).then(keep);
     });
   const pass = (schema, method) =>
     server.setRequestHandler(schema, (req) => use(entry, (client) => client[method](req.params)));
