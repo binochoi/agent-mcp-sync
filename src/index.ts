@@ -276,6 +276,8 @@ function updateTarget(servers: Servers, target: Target) {
     config[target.key][name] = target.convert(forClient(server, target.client));
   }
   const text = target.toml ? stringify(config) : JSON.stringify(config, null, 2);
+  // Leave the file alone when nothing changed, so running clients do not reload
+  if (found && readFileSync(target.path, "utf8") === text + "\n") return;
   // Write to a temp file and swap it in, so a half-written file is never left
   const temp = `${target.path}.${process.pid}.tmp`;
   writeFileSync(temp, text + "\n");

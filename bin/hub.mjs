@@ -249,6 +249,12 @@ const httpServer = createServer(async (req, res) => {
     res.end("not found");
     return;
   }
+  // 알림용 GET 연결은 끝나지 않고 쌓여 부르는 쪽의 연결 한도를 채운다. 알림을 보내지 않으니 받지 않는다
+  if (req.method === "GET") {
+    res.writeHead(405, { allow: "POST", "content-type": "text/plain" });
+    res.end("method not allowed");
+    return;
+  }
   const name = decodeURIComponent(match[1]);
   const child = findChild(name, url.searchParams.get("v"));
   if (!child) {
