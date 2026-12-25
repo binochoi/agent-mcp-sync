@@ -111,8 +111,13 @@ export function serverHash(server: Server) {
   return createHash("sha256").update(JSON.stringify(canonical(hashBase(server)))).digest("hex").slice(0, 12);
 }
 
+// The hub runs in the home folder, so a command with ./ or ../ has to be run by the client itself
+function needsFolder(server: Server) {
+  return server.type === "stdio" && server.command.some((part) => /(^|[\s="'])\.\.?\//.test(part));
+}
+
 function isShared(server: Server) {
-  return (server.shared ?? server.share) !== false;
+  return (server.shared ?? server.share) !== false && !needsFolder(server);
 }
 
 function serverId(name: string, server: Server) {
@@ -157,12 +162,12 @@ function hubPath() {
 }
 
 // Shared stdio servers run through `agent-mcp-hub connect`, which starts the hub when needed.
+// Written without a local path, so a committed config works on every machine
 function resolveShared(servers: Servers): Servers {
-  const hub = hubPath();
   const result: Servers = {};
   for (const [name, server] of Object.entries(servers)) {
     result[name] = server.type === "stdio" && isShared(server)
-      ? { ...server, command: ["node", hub, "connect", name, serverHash(server)] }
+      ? { ...server, command: ["npx", "-y", "-p", "agent-mcp-sync@^1.8.0", "agent-mcp-hub", "connect", name, serverHash(server)] }
       : server;
   }
   return result;
