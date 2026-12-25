@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parse, stringify } from "smol-toml";
 
 export type Client = "claude" | "opencode" | "codex";
@@ -120,14 +121,12 @@ function serverId(name: string, server: Server) {
 function updateCache(servers: Servers) {
   const path = join(homedir(), ".cache", "agent-mcp-sync", "mcp.json");
   const entries: Record<string, unknown> = {};
-  const sharedIds: string[] = [];
   for (const [name, server] of Object.entries(servers)) {
     if (server.type !== "stdio") continue;
     const id = serverId(name, server);
     entries[id] = { name, ...baseServer(server), ...(isShared(server) ? {} : { shared: false }), ...(server.idleTime === undefined ? {} : { idleTime: server.idleTime }) };
-    if (isShared(server)) sharedIds.push(id);
   }
-  if (!Object.keys(entries).length) return sharedIds;
+  if (!Object.keys(entries).length) return;
   withLock(path, () => {
     let data: { version?: number; servers?: Record<string, unknown> } = { version: 1, servers: {} };
     if (existsSync(path)) {
@@ -147,32 +146,15 @@ function updateCache(servers: Servers) {
     renameSync(temp, path);
     chmodSync(path, 0o600);
   });
-  return sharedIds;
 }
 
-function waitForHub(ids: string[], path: string) {
-  if (!ids.length || !existsSync(path)) return;
-  const deadline = Date.now() + 2000;
-  while (Date.now() < deadline) {
-    const hub = readPorts(path);
-    if (!hub) return;
-    if (ids.every((id) => hub.servers[id])) return;
-    wait(100);
-  }
-}
-
-// Turn shared stdio servers into mcp-hub HTTP URLs.
-function resolveShared(servers: Servers, hub?: HubInfo): Servers {
+// Shared stdio servers run through `agent-mcp-hub connect`, which starts the hub when needed.
+function resolveShared(servers: Servers): Servers {
+  const hub = fileURLToPath(new URL("../bin/hub.mjs", import.meta.url));
   const result: Servers = {};
   for (const [name, server] of Object.entries(servers)) {
-    let shared: HubServer | undefined;
-    if (server.type === "stdio" && isShared(server) && hub?.servers) {
-      const hash = serverHash(server);
-      shared = hub.servers[`${name}@${hash}`] ?? hub.servers[name];
-      if (shared?.hash && shared.hash !== hash) shared = undefined;
-    }
-    result[name] = shared
-      ? { type: "streamable-http", url: shared.url, headers: shared.headers }
+    result[name] = server.type === "stdio" && isShared(server)
+      ? { ...server, command: ["node", hub, "connect", name, serverHash(server)] }
       : server;
   }
   return result;
@@ -305,9 +287,7 @@ export function syncMcp(servers: Servers, options: SyncOptions = {}) {
         { path: join(home, ".config", "opencode", "opencode.json"), key: "mcp", client: "opencode", convert: toOpencode, create: false },
         { path: join(home, ".codex", "config.toml"), key: "mcp_servers", client: "codex", convert: toCodex, create: false, toml: true },
       ];
-  const sharedIds = updateCache(servers);
-  const hubPath = join(home, ".mcp-hub.json");
-  waitForHub(sharedIds, hubPath);
-  const resolved = resolveShared(servers, readPorts(hubPath));
+  updateCache(servers);
+  const resolved = resolveShared(servers);
   for (const target of targets) writeTarget(resolved, target);
 }

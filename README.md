@@ -108,14 +108,14 @@ Each server is converted to the format each harness expects (`http` / `stdio` fo
 
 The package includes `agent-mcp-hub`, which runs one shared stdio process per server name and major/minor version and exposes it over authenticated local HTTP. Global and per-repository syncs register their stdio definitions in `~/.cache/agent-mcp-sync/mcp.json`. Keep your original `mcp.json` files as the source of truth.
 
-On macOS, install the background service once and sync your configuration:
+There is nothing to install or keep running. Sync writes shared stdio servers as `agent-mcp-hub connect` commands. When a client starts one, it starts the hub if it is not running, then forwards messages to it. No address or token is written to the config. The hub log is `~/.cache/agent-mcp-sync/hub.log`. Set `"shared": false` on a server to run it directly.
+
+If you installed the macOS service with an earlier version, remove it after syncing again:
 
 ```sh
-agent-mcp-hub install
-agent-mcp-sync
+launchctl bootout gui/$(id -u)/com.agent-mcp-sync.hub
+rm ~/Library/LaunchAgents/com.agent-mcp-sync.hub.plist
 ```
-
-On other platforms, run `agent-mcp-hub` in a terminal or with a process supervisor, then run `agent-mcp-sync` in another terminal. The hub watches the shared cache and publishes its addresses in `~/.mcp-hub.json`. Matching stdio servers are written as HTTP URLs instead. Set `"shared": false` on a server to keep it stdio.
 
 A shared server is stopped after 5 minutes without a call and started again on the next one. The hub keeps its tool list, so opening a session does not start it. Set `"idleTime"` (minutes) to change the time, or `"idleTime": false` for a server that holds state you do not want to lose, such as open browser pages.
 
@@ -125,8 +125,6 @@ A shared server is stopped after 5 minutes without a call and started again on t
   "recorder": { "type": "stdio", "command": ["npx", "-y", "some-recorder-mcp"], "idleTime": false }
 }
 ```
-
-If you are migrating an existing macOS launchd service, pass its label to `agent-mcp-hub install --label <label>` to replace it. The default label is `com.agent-mcp-sync.hub`.
 
 ### Environment variables
 

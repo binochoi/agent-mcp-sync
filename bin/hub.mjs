@@ -5,7 +5,6 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, watchFile, writ
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { serverHash } from "../dist/index.mjs";
-import { installHub } from "./install-hub.mjs";
 import { hubToken } from "./hub-token.mjs";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -22,9 +21,11 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 
-if (process.argv[2] === "install") {
-  await installHub(process.argv.slice(3));
-  process.exit(0);
+// 하네스가 부르는 연결 명령. 여기서 끝날 때까지 머문다
+if (process.argv[2] === "connect") {
+  const { connect } = await import("./connect.mjs");
+  await connect(process.argv.slice(3));
+  await new Promise(() => {});
 }
 
 // agent-mcp-sync 가 모아 둔 정의를 읽는다. MCP_HUB_CONFIG 는 예전처럼 파일 하나로 시험할 때 쓴다
@@ -373,16 +374,13 @@ function reconcile(announce) {
 }
 
 async function main() {
-  clearOldPortFile();
-  reconcile(false);
-  // 처음 자식 연결이 끝날 시간을 조금 준다 (실패해도 포트는 열어 둔다)
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-
+  // 포트부터 잡는다. 이미 다른 허브가 있으면 서버를 하나도 띄우지 않고 끝난다
   await new Promise((resolve, reject) => {
     httpServer.once("error", reject);
     httpServer.listen(port, "127.0.0.1", resolve);
   });
 
+  clearOldPortFile();
   reconcile(true);
   watchFile(cacheFile, { interval: 300 }, () => reconcile(true));
   console.log(`mcp-hub: 127.0.0.1:${port} 에 ${wanted.size}개 서버 공유 중`);
