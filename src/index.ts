@@ -1,9 +1,11 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse, stringify } from "smol-toml";
+import { hubToken } from "../bin/hub-token.mjs";
 
 export type Client = "claude" | "opencode" | "codex";
 
@@ -148,9 +150,15 @@ function updateCache(servers: Servers) {
   });
 }
 
+// The build may move this code into dist/_chunks, so look upward for bin
+function hubPath() {
+  const near = fileURLToPath(new URL("../bin/hub.mjs", import.meta.url));
+  return existsSync(near) ? near : fileURLToPath(new URL("../../bin/hub.mjs", import.meta.url));
+}
+
 // Shared stdio servers run through `agent-mcp-hub connect`, which starts the hub when needed.
 function resolveShared(servers: Servers): Servers {
-  const hub = fileURLToPath(new URL("../bin/hub.mjs", import.meta.url));
+  const hub = hubPath();
   const result: Servers = {};
   for (const [name, server] of Object.entries(servers)) {
     result[name] = server.type === "stdio" && isShared(server)
@@ -158,6 +166,33 @@ function resolveShared(servers: Servers): Servers {
       : server;
   }
   return result;
+}
+
+// opencode starts its MCP servers again for every directory, so connect commands pile up.
+// Point it at the hub address instead. Global config only: the token must not land in a repository.
+function useHubAddress(servers: Servers): Servers {
+  const port = Number(process.env.MCP_HUB_PORT || 4310);
+  const result: Servers = {};
+  for (const [name, server] of Object.entries(servers)) {
+    const base = forClient(server, "opencode");
+    // A per-harness command differs from the one the hub runs, so leave it as it is
+    result[name] = server.type === "stdio" && isShared(server) && !server.targets?.opencode
+      ? { type: "remote", url: `http://127.0.0.1:${port}/mcp/${encodeURIComponent(name)}?v=${serverHash(server)}`, headers: { Authorization: `Bearer ${hubToken()}` } }
+      : base;
+  }
+  return result;
+}
+
+// Start mcp-hub now, since a client using its address cannot start it
+function startHub() {
+  if (readPorts()) return;
+  const dir = join(homedir(), ".cache", "agent-mcp-sync");
+  mkdirSync(dir, { recursive: true });
+  const log = openSync(join(dir, "hub.log"), "a", 0o600);
+  const hub = hubPath();
+  // A second hub cannot take the port and exits
+  spawn(process.execPath, [hub], { cwd: homedir(), detached: true, stdio: ["ignore", log, log] }).unref();
+  closeSync(log);
 }
 
 function fillEnv(value: string) {
@@ -289,5 +324,9 @@ export function syncMcp(servers: Servers, options: SyncOptions = {}) {
       ];
   updateCache(servers);
   const resolved = resolveShared(servers);
-  for (const target of targets) writeTarget(resolved, target);
+  for (const target of targets) {
+    const direct = !root && target.client === "opencode";
+    writeTarget(direct ? useHubAddress(servers) : resolved, target);
+  }
+  if (Object.values(servers).some((server) => server.type === "stdio" && isShared(server))) startHub();
 }
