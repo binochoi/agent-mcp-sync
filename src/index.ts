@@ -124,8 +124,35 @@ function serverId(name: string, server: Server) {
   return `${name}@${serverHash(server)}`;
 }
 
+type Cache = {
+  version: number;
+  servers: Record<string, any>;
+  // Which syncs registered each entry. Kept outside the entry, because a hub hashes every field in it
+  from: Record<string, string[]>;
+};
+
+// Syncing a name into the same place again replaces what that place registered before
+function dropOld(cache: Cache, names: string[], ids: string[], owner: string) {
+  for (const [key, entry] of Object.entries(cache.servers)) {
+    const { name, ...server } = entry;
+    const id = `${name}@${serverHash(server as Server)}`;
+    // An older version's key for the same definition would override the new entry in the hub
+    const copy = key !== id && ids.includes(id);
+    const owners = cache.from[key];
+    if (!copy && !owners) continue;
+    const left = copy ? [] : owners.filter((from) => !(from === owner && names.includes(name)) && (from === "global" || existsSync(from)));
+    if (left.length) {
+      cache.from[key] = left;
+    } else {
+      delete cache.servers[key];
+      delete cache.from[key];
+    }
+  }
+}
+
 // Collect synced stdio definitions in the cache file read by mcp-hub.
-function updateCache(servers: Servers) {
+// owner is the project folder, or "global"
+function updateCache(servers: Servers, owner: string) {
   const path = join(homedir(), ".cache", "agent-mcp-sync", "mcp.json");
   const entries: Record<string, unknown> = {};
   for (const [name, server] of Object.entries(servers)) {
@@ -133,21 +160,25 @@ function updateCache(servers: Servers) {
     const id = serverId(name, server);
     entries[id] = { name, ...baseServer(server), ...(isShared(server) ? {} : { shared: false }), ...(server.idleTime === undefined ? {} : { idleTime: server.idleTime }) };
   }
-  if (!Object.keys(entries).length) return;
+  // A server that is no longer stdio may still have an old entry to drop
+  if (!Object.keys(entries).length && !existsSync(path)) return;
   withLock(path, () => {
-    let data: { version?: number; servers?: Record<string, unknown> } = { version: 1, servers: {} };
+    let data: Cache = { version: 1, servers: {}, from: {} };
     if (existsSync(path)) {
       try {
         data = JSON.parse(readFileSync(path, "utf8"));
       } catch {
-        data = { version: 1, servers: {} };
+        data = { version: 1, servers: {}, from: {} };
       }
     }
     if (!data || typeof data !== "object" || !data.servers || typeof data.servers !== "object" || Array.isArray(data.servers)) {
-      data = { version: 1, servers: {} };
+      data = { version: 1, servers: {}, from: {} };
     }
     data.version = 1;
-    Object.assign(data.servers as Record<string, unknown>, entries);
+    data.from ??= {};
+    dropOld(data, Object.keys(servers), Object.keys(entries), owner);
+    Object.assign(data.servers, entries);
+    for (const id of Object.keys(entries)) data.from[id] = [...new Set([...(data.from[id] ?? []), owner])];
     const temp = `${path}.${process.pid}.tmp`;
     writeFileSync(temp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
     renameSync(temp, path);
@@ -327,7 +358,7 @@ export function syncMcp(servers: Servers, options: SyncOptions = {}) {
         { path: join(home, ".config", "opencode", "opencode.json"), key: "mcp", client: "opencode", convert: toOpencode, create: false },
         { path: join(home, ".codex", "config.toml"), key: "mcp_servers", client: "codex", convert: toCodex, create: false, toml: true },
       ];
-  updateCache(servers);
+  updateCache(servers, root || "global");
   const resolved = resolveShared(servers);
   for (const target of targets) {
     const direct = !root && target.client === "opencode";
